@@ -16,6 +16,12 @@ from api.serializers import ExpenseSerializer, BudgetSerializer
 
 from api import ai_insights
 
+from rest_framework.decorators import api_view, permission_classes
+from rest_framework.permissions import IsAuthenticated
+from rest_framework.response import Response
+from rest_framework import status
+from django.db import transaction
+
 # Create your views here.
 
 
@@ -122,21 +128,64 @@ def get_paginated_expenses(request):
 
 @api_view(['POST'])
 def create_expense(request):
-    expense_data = {
-        'owner': request.user.pk,
-        'amount': request.data['amount'],
-        'category': request.data['category'],
-        'content': request.data['content'],
-        'date': request.data['date'],
-        'source': request.data['source']
-    }
 
-    serializer = ExpenseSerializer(data=expense_data)
+    # Check whether the request contains multiple expenses
+    is_bulk = isinstance(request.data, list)
+
+    # Convert a single expense into a list
+    expenses = request.data if is_bulk else [request.data]
+
+    # Prevent empty bulk requests
+    if not expenses:
+        return Response(
+            {"error": "No expenses provided."},
+            status=status.HTTP_400_BAD_REQUEST
+        )
+
+    # Automatically assign the authenticated user to each expense
+    expense_data = []
+
+    for expense in expenses:
+        if not isinstance(expense, dict):
+            return Response(
+                {"error": "Each expense must be a JSON object."},
+                status=status.HTTP_400_BAD_REQUEST
+            )
+
+        expense_data.append({
+            'owner': request.user.pk,
+            'amount': expense.get('amount'),
+            'category': expense.get('category'),
+            'content': expense.get('content'),
+            'date': expense.get('date'),
+            'source': expense.get('source')
+        })
+
+    # Validate all expenses
+    serializer = ExpenseSerializer(
+        data=expense_data,
+        many=True
+    )
 
     if serializer.is_valid():
-        serializer.save()
-        return Response(serializer.data, status=status.HTTP_201_CREATED)
-    return Response(serializer.errors, status=status.HTTP_400_BAD_REQUEST)
+
+        # Save all expenses in one database transaction
+        with transaction.atomic():
+            serializer.save()
+
+        return Response(
+            {
+                "message": "Expenses created successfully",
+                "count": len(serializer.data),
+                "data": serializer.data if is_bulk else serializer.data[0]
+            },
+            status=status.HTTP_201_CREATED
+        )
+
+    return Response(
+        serializer.errors,
+        status=status.HTTP_400_BAD_REQUEST
+    )
 
 
 @api_view(['PUT'])
